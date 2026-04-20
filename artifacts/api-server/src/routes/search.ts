@@ -16,7 +16,7 @@ router.get("/search", async (req, res): Promise<void> => {
   const { q } = parsed.data;
   const searchPattern = `%${q}%`;
 
-  const songs = await db
+  const allSongs = await db
     .select({
       id: songsTable.id,
       title: songsTable.title,
@@ -42,7 +42,14 @@ router.get("/search", async (req, res): Promise<void> => {
         ilike(artistsTable.name, searchPattern)
       )
     )
-    .limit(10);
+    .orderBy(desc(songsTable.playCount))
+    .limit(30);
+
+  // Prioritize title matches over artist-name matches
+  const qLower = q.toLowerCase();
+  const titleMatches = allSongs.filter(s => s.title?.toLowerCase().includes(qLower));
+  const artistOnlyMatches = allSongs.filter(s => !s.title?.toLowerCase().includes(qLower));
+  const songs = [...titleMatches, ...artistOnlyMatches].slice(0, 10);
 
   const albums = await db
     .select({

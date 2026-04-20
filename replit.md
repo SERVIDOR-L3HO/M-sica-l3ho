@@ -28,6 +28,10 @@ A professional Spotify-style music streaming web app with:
 - Album and Artist detail pages
 - Playlist management (create, edit, delete, add/remove songs)
 - Like/unlike songs
+- Multi-source data integration: soundfly.es (Spotify catalog SSR) + musica.com (lyrics/artist search)
+- YouTube audio playback via IFrame API (yt:VIDEO_ID format in audioUrl)
+- Smart search: prioritizes title matches, auto-imports from soundfly/musica.com, YouTube ID from YT search
+- Auto-seed on startup if DB has < 30 real songs
 
 ### API Server (`artifacts/api-server`)
 Express 5 REST API with endpoints for:

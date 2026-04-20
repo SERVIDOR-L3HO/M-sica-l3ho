@@ -4,6 +4,7 @@ import { db, songsTable, artistsTable, albumsTable } from "@workspace/db";
 import {
   importArtistData, searchArtist, scrapeLyrics, ImportArtistResult,
   getTopArtistIds, getArtistInfo, importFromPlaylist,
+  searchSoundfly, getSoundflyArtistTracks, getYouTubeIdForSong, SoundflyTrack,
 } from "../lib/scraper";
 import { serializeRows } from "../lib/serialize";
 
@@ -118,6 +119,74 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
   }
 });
 
+async function saveSoundflyTrackToDb(track: SoundflyTrack, genre = "Pop"): Promise<number | null> {
+  try {
+    // Upsert artist
+    let artistId: number;
+    const existingArtist = await db.select().from(artistsTable).where(eq(artistsTable.name, track.artistName)).limit(1);
+    if (existingArtist.length > 0) {
+      artistId = existingArtist[0].id;
+      if (track.artistImageUrl && !existingArtist[0].imageUrl) {
+        await db.update(artistsTable).set({ imageUrl: track.artistImageUrl }).where(eq(artistsTable.id, artistId));
+      }
+    } else {
+      const [newArtist] = await db.insert(artistsTable).values({
+        name: track.artistName,
+        genre,
+        imageUrl: track.artistImageUrl ?? undefined,
+        monthlyListeners: Math.floor(Math.random() * 5000000) + 100000,
+      }).returning();
+      artistId = newArtist.id;
+    }
+
+    // Upsert album
+    let albumId: number | null = null;
+    if (track.albumName) {
+      const existingAlbum = await db.select().from(albumsTable)
+        .where(eq(albumsTable.title, track.albumName)).limit(1);
+      if (existingAlbum.length > 0) {
+        albumId = existingAlbum[0].id;
+        if (track.coverUrl && !existingAlbum[0].coverUrl) {
+          await db.update(albumsTable).set({ coverUrl: track.coverUrl }).where(eq(albumsTable.id, albumId));
+        }
+      } else {
+        const [newAlbum] = await db.insert(albumsTable).values({
+          title: track.albumName,
+          artistId,
+          coverUrl: track.coverUrl ?? undefined,
+          releaseYear: new Date().getFullYear(),
+          genre,
+        }).returning();
+        albumId = newAlbum.id;
+      }
+    }
+
+    // Check if song already exists
+    const existingSong = await db.select().from(songsTable).where(eq(songsTable.title, track.title)).limit(1);
+    if (existingSong.length > 0) {
+      // Update YouTube ID if we have one and it's missing
+      if (track.youtubeId && !existingSong[0].audioUrl) {
+        await db.update(songsTable).set({ audioUrl: `yt:${track.youtubeId}`, coverUrl: track.coverUrl ?? undefined }).where(eq(songsTable.id, existingSong[0].id));
+      }
+      return existingSong[0].id;
+    }
+
+    const [newSong] = await db.insert(songsTable).values({
+      title: track.title,
+      artistId,
+      albumId: albumId ?? undefined,
+      duration: track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 210,
+      genre,
+      playCount: track.spotifyPopularity * 1000 + Math.floor(Math.random() * 50000),
+      coverUrl: track.coverUrl ?? undefined,
+      audioUrl: track.youtubeId ? `yt:${track.youtubeId}` : undefined,
+    }).returning();
+    return newSong.id;
+  } catch {
+    return null;
+  }
+}
+
 function nameSimilarity(a: string, b: string): number {
   const aL = a.toLowerCase().trim();
   const bL = b.toLowerCase().trim();
@@ -202,14 +271,15 @@ router.get("/scrape/auto-search", async (req, res): Promise<void> => {
     return;
   }
 
+  const qLower = q.toLowerCase();
+
   try {
-    // Step 1: Check local DB for title matches first (song search)
+    // Step 1: Check local DB for exact title matches first
     const localRows = await fetchSearchRows(q);
-    const qLower = q.toLowerCase();
     const hasTitleMatch = localRows.songs.some(s => s.title?.toLowerCase().includes(qLower));
 
     if (hasTitleMatch) {
-      res.json({ ...serializeRows(localRows), imported: false, titleMatch: true });
+      res.json({ songs: serializeRows(localRows.songs), albums: serializeRows(localRows.albums), artists: serializeRows(localRows.artists), imported: false, titleMatch: true });
       return;
     }
 
@@ -220,14 +290,41 @@ router.get("/scrape/auto-search", async (req, res): Promise<void> => {
       return;
     }
 
-    // Step 3: Scrape musica.com to import artist
-    const data = await importArtistData(q, 10);
-    const { artistId } = await saveArtistToDb(data, "Pop", 10);
+    // Step 3: Search soundfly.es (Spotify data) by song title / artist name
+    const soundflyTracks = await searchSoundfly(q, 10);
+
+    if (soundflyTracks.length > 0) {
+      // Fetch YouTube IDs in parallel (up to 5 tracks)
+      const tracksToProcess = soundflyTracks.slice(0, 8);
+      const withYt = await Promise.all(
+        tracksToProcess.map(async (track) => {
+          if (track.youtubeId) return track;
+          const ytId = await getYouTubeIdForSong(track.artistName, track.title).catch(() => null);
+          return { ...track, youtubeId: ytId };
+        })
+      );
+
+      // Save to DB
+      await Promise.all(withYt.map(t => saveSoundflyTrackToDb(t, "Pop")));
+
+      const afterRows = await fetchSearchRows(q);
+      res.json({
+        songs: serializeRows(afterRows.songs),
+        albums: serializeRows(afterRows.albums),
+        artists: serializeRows(afterRows.artists),
+        imported: true,
+        source: "soundfly",
+        originalQuery: q,
+      });
+      return;
+    }
+
+    // Step 4: Fall back to musica.com artist search
+    const data = await importArtistData(q, 8);
+    const { artistId } = await saveArtistToDb(data, "Pop", 8);
 
     const importedArtistName = data.artist?.name ?? "";
-    const similarity = nameSimilarity(importedArtistName, q);
-    const artistMismatch = similarity < 0.6;
-
+    const artistMismatch = nameSimilarity(importedArtistName, q) < 0.6;
     const afterRows = await fetchSearchRows(q);
 
     res.json({
@@ -235,6 +332,7 @@ router.get("/scrape/auto-search", async (req, res): Promise<void> => {
       albums: serializeRows(afterRows.albums),
       artists: serializeRows(afterRows.artists),
       imported: true,
+      source: "musica",
       artistMismatch,
       importedArtistName,
       originalQuery: q,

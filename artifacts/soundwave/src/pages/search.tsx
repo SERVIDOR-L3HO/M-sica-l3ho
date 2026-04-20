@@ -74,9 +74,9 @@ export default function Search() {
 
     fetch(`/api/scrape/auto-search?q=${encodeURIComponent(debouncedQuery)}`)
       .then(r => r.json())
-      .then((data: SearchResultShape & { imported?: boolean; error?: string }) => {
+      .then((data: SearchResultShape & { imported?: boolean; source?: string; artistMismatch?: boolean; error?: string }) => {
         if (data.songs?.length > 0 || data.artists?.length > 0) {
-          setAutoResults(data);
+          setAutoResults({ ...data, _source: data.source, _artistMismatch: data.artistMismatch } as any);
           setAutoStatus("done");
           queryClient.invalidateQueries({ queryKey: ["search"] });
         } else {
@@ -201,7 +201,17 @@ export default function Search() {
             {autoStatus === "done" && (
               <div className="flex items-center gap-2 text-sm text-primary bg-primary/10 rounded-lg px-4 py-2 border border-primary/20">
                 <Music className="w-4 h-4" />
-                <span>Canciones importadas desde musica.com. Las encontrarás aqui cada vez que busques.</span>
+                <span>
+                  {(displayResults as any)?._source === "soundfly"
+                    ? "Resultados de Soundfly (catalogo Spotify). Se reproducen via YouTube."
+                    : "Canciones importadas desde musica.com. Las encontraras aqui siempre."}
+                </span>
+              </div>
+            )}
+            {autoStatus === "done" && (displayResults as any)?._artistMismatch && (
+              <div className="flex items-center gap-2 text-sm text-yellow-600 bg-yellow-500/10 rounded-lg px-4 py-2 border border-yellow-500/20">
+                <Music className="w-4 h-4" />
+                <span>No encontramos exactamente "{debouncedQuery}". Busca por el nombre del artista para mejores resultados.</span>
               </div>
             )}
 

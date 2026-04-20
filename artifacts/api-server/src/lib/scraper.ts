@@ -1,6 +1,7 @@
 import * as cheerio from "cheerio";
 
 const BASE_URL = "https://www.musica.com";
+const SOUNDFLY_BASE = "https://soundfly.es";
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 async function fetchHtml(url: string): Promise<string> {
@@ -301,6 +302,97 @@ export async function importArtistData(artistName: string, maxSongs = 15): Promi
     errors,
   };
 }
+
+// ─── Soundfly.es integration ─────────────────────────────────────────────────
+
+export interface SoundflyTrack {
+  soundflyId: number;
+  title: string;
+  artistName: string;
+  albumName: string | null;
+  coverUrl: string | null;     // Spotify CDN image
+  artistImageUrl: string | null;
+  durationMs: number;
+  spotifyPopularity: number;
+  youtubeId: string | null;    // Usually null, fetched separately
+}
+
+function toSoundflySlug(query: string): string {
+  return query.toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
+}
+
+function parseSoundflyBootstrap(html: string): any | null {
+  const match = html.match(/bootstrapData\s*=\s*(\{[\s\S]+?\})\s*;?\s*<\/script>/);
+  if (!match) return null;
+  try { return JSON.parse(match[1]); } catch { return null; }
+}
+
+export async function searchSoundfly(query: string, limit = 15): Promise<SoundflyTrack[]> {
+  const slug = toSoundflySlug(query);
+  const url = `${SOUNDFLY_BASE}/search/${encodeURIComponent(slug)}`;
+  let html: string;
+  try { html = await fetchHtml(url); } catch { return []; }
+
+  const data = parseSoundflyBootstrap(html);
+  if (!data) return [];
+
+  const tracks: any[] = data.loaders?.searchPage?.results?.tracks?.data || [];
+  return tracks.slice(0, limit).map((t: any) => ({
+    soundflyId: t.id,
+    title: t.name,
+    artistName: t.artists?.[0]?.name ?? "Artista Desconocido",
+    albumName: t.album?.name ?? null,
+    coverUrl: t.album?.image ?? null,
+    artistImageUrl: t.artists?.[0]?.image_small ?? null,
+    durationMs: t.duration ?? 0,
+    spotifyPopularity: t.spotify_popularity ?? 0,
+    youtubeId: t.youtube_id ?? null,
+  }));
+}
+
+export async function getSoundflyArtistTracks(artistName: string, limit = 15): Promise<SoundflyTrack[]> {
+  const slug = toSoundflySlug(artistName);
+  const url = `${SOUNDFLY_BASE}/artist/${encodeURIComponent(slug)}`;
+  let html: string;
+  try { html = await fetchHtml(url); } catch { return []; }
+
+  const data = parseSoundflyBootstrap(html);
+  if (!data) return [];
+
+  const artistPage = data.loaders?.artistPage ?? data.loaders?.artist;
+  const tracks: any[] = artistPage?.tracks?.data || artistPage?.topTracks || [];
+
+  if (!tracks.length) return searchSoundfly(artistName, limit);
+
+  return tracks.slice(0, limit).map((t: any) => ({
+    soundflyId: t.id,
+    title: t.name,
+    artistName: t.artists?.[0]?.name ?? artistName,
+    albumName: t.album?.name ?? null,
+    coverUrl: t.album?.image ?? t.image ?? null,
+    artistImageUrl: t.artists?.[0]?.image_small ?? null,
+    durationMs: t.duration ?? 0,
+    spotifyPopularity: t.spotify_popularity ?? 0,
+    youtubeId: t.youtube_id ?? null,
+  }));
+}
+
+// Search YouTube results page (no API key needed)
+export async function getYouTubeIdForSong(artist: string, title: string): Promise<string | null> {
+  const q = `${artist} ${title} official audio`.replace(/\s+/g, "+");
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+  try {
+    const html = await fetchHtml(url);
+    const matches = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/g);
+    if (!matches?.length) return null;
+    // Return first unique video ID
+    return matches[0].replace(/"videoId":"/, "").replace(/"$/, "");
+  } catch {
+    return null;
+  }
+}
+
+// ─── Genre playlist import ────────────────────────────────────────────────────
 
 // Import songs directly from a genre playlist (no artist search needed)
 export async function importFromPlaylist(
