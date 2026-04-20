@@ -1,7 +1,76 @@
 import { Router, type IRouter } from "express";
-import { eq } from "drizzle-orm";
+import { eq, ilike, or, sql } from "drizzle-orm";
 import { db, songsTable, artistsTable, albumsTable } from "@workspace/db";
-import { importArtistData, searchArtist, scrapeLyrics } from "../lib/scraper";
+import { importArtistData, searchArtist, scrapeLyrics, ImportArtistResult } from "../lib/scraper";
+import { serializeRows } from "../lib/serialize";
+
+async function saveArtistToDb(data: ImportArtistResult, genre: string, maxSongs: number) {
+  let artistId: number;
+  const existing = await db.select().from(artistsTable).where(eq(artistsTable.name, data.artist.name)).limit(1);
+
+  if (existing.length > 0) {
+    artistId = existing[0].id;
+    if (data.artist.imageUrl) {
+      await db.update(artistsTable).set({ imageUrl: data.artist.imageUrl }).where(eq(artistsTable.id, artistId));
+    }
+  } else {
+    const [newArtist] = await db.insert(artistsTable).values({
+      name: data.artist.name,
+      imageUrl: data.artist.imageUrl || undefined,
+      genre,
+      monthlyListeners: Math.floor(Math.random() * 5000000) + 100000,
+    }).returning();
+    artistId = newArtist.id;
+  }
+
+  let albumId: number | null = null;
+  const existingAlbum = await db.select().from(albumsTable).where(eq(albumsTable.artistId, artistId)).limit(1);
+  if (existingAlbum.length > 0) {
+    albumId = existingAlbum[0].id;
+  } else if (data.songs.length > 0) {
+    const firstSongWithCover = data.songs.find(s => s.coverUrl);
+    const [newAlbum] = await db.insert(albumsTable).values({
+      title: `${data.artist.name} - Singles`,
+      artistId,
+      coverUrl: firstSongWithCover?.coverUrl || undefined,
+      releaseYear: new Date().getFullYear(),
+      genre,
+    }).returning();
+    albumId = newAlbum.id;
+  }
+
+  const importedSongs: string[] = [];
+  const skippedSongs: string[] = [];
+
+  for (let i = 0; i < Math.min(data.songs.length, maxSongs); i++) {
+    const song = data.songs[i];
+    const existingSong = await db.select().from(songsTable).where(eq(songsTable.title, song.title)).limit(1);
+    if (existingSong.length > 0) {
+      await db.update(songsTable).set({
+        ...(song.lyrics && { lyrics: song.lyrics }),
+        ...(song.coverUrl && { coverUrl: song.coverUrl }),
+        ...(song.youtubeId && { audioUrl: `yt:${song.youtubeId}` }),
+      }).where(eq(songsTable.id, existingSong[0].id));
+      skippedSongs.push(song.title);
+      continue;
+    }
+    await db.insert(songsTable).values({
+      title: song.title,
+      artistId,
+      albumId: albumId || undefined,
+      duration: Math.floor(Math.random() * 120) + 180,
+      genre,
+      playCount: Math.floor(Math.random() * 2000000) + 10000,
+      trackNumber: i + 1,
+      coverUrl: song.coverUrl || undefined,
+      lyrics: song.lyrics || undefined,
+      audioUrl: song.youtubeId ? `yt:${song.youtubeId}` : undefined,
+    });
+    importedSongs.push(song.title);
+  }
+
+  return { artistId, albumId, importedSongs, skippedSongs };
+}
 
 const router: IRouter = Router();
 
@@ -29,86 +98,9 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
     res.status(400).json({ error: "artistName is required" });
     return;
   }
-
   try {
     const data = await importArtistData(artistName.trim(), Math.min(maxSongs, 30));
-
-    let artistId: number;
-    const existing = await db.select().from(artistsTable).where(eq(artistsTable.name, data.artist.name)).limit(1);
-
-    if (existing.length > 0) {
-      artistId = existing[0].id;
-      if (data.artist.imageUrl) {
-        await db.update(artistsTable)
-          .set({ imageUrl: data.artist.imageUrl })
-          .where(eq(artistsTable.id, artistId));
-      }
-    } else {
-      const [newArtist] = await db.insert(artistsTable).values({
-        name: data.artist.name,
-        imageUrl: data.artist.imageUrl || undefined,
-        genre,
-        monthlyListeners: Math.floor(Math.random() * 5000000) + 100000,
-      }).returning();
-      artistId = newArtist.id;
-    }
-
-    let albumId: number | null = null;
-    const existingAlbum = await db.select().from(albumsTable)
-      .where(eq(albumsTable.artistId, artistId))
-      .limit(1);
-
-    if (existingAlbum.length > 0) {
-      albumId = existingAlbum[0].id;
-    } else if (data.songs.length > 0) {
-      const firstSongWithCover = data.songs.find(s => s.coverUrl);
-      const [newAlbum] = await db.insert(albumsTable).values({
-        title: `${data.artist.name} - Singles`,
-        artistId,
-        coverUrl: firstSongWithCover?.coverUrl || undefined,
-        releaseYear: new Date().getFullYear(),
-        genre,
-      }).returning();
-      albumId = newAlbum.id;
-    }
-
-    const importedSongs: string[] = [];
-    const skippedSongs: string[] = [];
-
-    for (let i = 0; i < data.songs.length; i++) {
-      const song = data.songs[i];
-
-      const existingSong = await db.select().from(songsTable)
-        .where(eq(songsTable.title, song.title))
-        .limit(1);
-
-      if (existingSong.length > 0) {
-        await db.update(songsTable)
-          .set({
-            ...(song.lyrics && { lyrics: song.lyrics }),
-            ...(song.coverUrl && { coverUrl: song.coverUrl }),
-            ...(song.youtubeId && { audioUrl: `yt:${song.youtubeId}` }),
-          })
-          .where(eq(songsTable.id, existingSong[0].id));
-        skippedSongs.push(song.title);
-        continue;
-      }
-
-      await db.insert(songsTable).values({
-        title: song.title,
-        artistId,
-        albumId: albumId || undefined,
-        duration: Math.floor(Math.random() * 120) + 180,
-        genre,
-        playCount: Math.floor(Math.random() * 2000000) + 10000,
-        trackNumber: i + 1,
-        coverUrl: song.coverUrl || undefined,
-        lyrics: song.lyrics || undefined,
-        audioUrl: song.youtubeId ? `yt:${song.youtubeId}` : undefined,
-      });
-      importedSongs.push(song.title);
-    }
-
+    const { artistId, importedSongs, skippedSongs } = await saveArtistToDb(data, genre, Math.min(maxSongs, 30));
     res.json({
       artist: data.artist.name,
       artistId,
@@ -120,6 +112,78 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.get("/scrape/auto-search", async (req, res): Promise<void> => {
+  const q = String(req.query.q || "").trim();
+  if (!q || q.length < 2) {
+    res.json({ songs: [], albums: [], artists: [], imported: false });
+    return;
+  }
+  try {
+    const data = await importArtistData(q, 10);
+    const { artistId } = await saveArtistToDb(data, "Pop", 10);
+
+    const searchPattern = `%${q}%`;
+    const songs = await db
+      .select({
+        id: songsTable.id,
+        title: songsTable.title,
+        artistId: songsTable.artistId,
+        artistName: artistsTable.name,
+        albumId: songsTable.albumId,
+        albumTitle: albumsTable.title,
+        albumCover: albumsTable.coverUrl,
+        duration: songsTable.duration,
+        genre: songsTable.genre,
+        playCount: songsTable.playCount,
+        liked: songsTable.liked,
+        trackNumber: songsTable.trackNumber,
+        audioUrl: songsTable.audioUrl,
+        createdAt: songsTable.createdAt,
+      })
+      .from(songsTable)
+      .leftJoin(artistsTable, eq(songsTable.artistId, artistsTable.id))
+      .leftJoin(albumsTable, eq(songsTable.albumId, albumsTable.id))
+      .where(or(ilike(songsTable.title, searchPattern), ilike(artistsTable.name, searchPattern)))
+      .limit(15);
+
+    const albums = await db
+      .select({
+        id: albumsTable.id,
+        title: albumsTable.title,
+        artistId: albumsTable.artistId,
+        artistName: artistsTable.name,
+        coverUrl: albumsTable.coverUrl,
+        releaseYear: albumsTable.releaseYear,
+        genre: albumsTable.genre,
+        createdAt: albumsTable.createdAt,
+        trackCount: sql<number>`(select count(*) from songs where songs.album_id = ${albumsTable.id})::int`,
+      })
+      .from(albumsTable)
+      .leftJoin(artistsTable, eq(albumsTable.artistId, artistsTable.id))
+      .where(or(ilike(albumsTable.title, searchPattern), ilike(artistsTable.name, searchPattern)))
+      .limit(4);
+
+    const artists = await db
+      .select({
+        id: artistsTable.id,
+        name: artistsTable.name,
+        bio: artistsTable.bio,
+        imageUrl: artistsTable.imageUrl,
+        genre: artistsTable.genre,
+        monthlyListeners: artistsTable.monthlyListeners,
+        albumCount: sql<number>`(select count(*) from albums where albums.artist_id = ${artistsTable.id})::int`,
+        songCount: sql<number>`(select count(*) from songs where songs.artist_id = ${artistsTable.id})::int`,
+      })
+      .from(artistsTable)
+      .where(eq(artistsTable.id, artistId))
+      .limit(1);
+
+    res.json({ songs: serializeRows(songs), albums: serializeRows(albums), artists: serializeRows(artists), imported: true });
+  } catch (err: any) {
+    res.status(404).json({ songs: [], albums: [], artists: [], imported: false, error: err.message });
   }
 });
 

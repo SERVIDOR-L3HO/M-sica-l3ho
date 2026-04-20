@@ -151,8 +151,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const initYtPlayer = () => {
     if (!window.YT?.Player) return;
-    const existingDiv = document.getElementById("yt-player-anchor");
-    if (!existingDiv) return;
+    let anchor = document.getElementById("yt-player-anchor");
+    if (!anchor) return;
 
     ytPlayerRef.current = new window.YT.Player("yt-player-anchor", {
       height: "1",
@@ -204,6 +204,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
+    const anchor = document.createElement("div");
+    anchor.id = "yt-player-anchor";
+    anchor.style.cssText = "position:fixed;bottom:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;";
+    document.body.appendChild(anchor);
+
     if (window.YT?.Player) {
       initYtPlayer();
     } else {
@@ -218,6 +223,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     return () => {
       stopProgressInterval();
+      try {
+        if (document.body.contains(anchor)) document.body.removeChild(anchor);
+      } catch {}
     };
   }, []);
 
@@ -375,10 +383,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         addToQueue, clearQueue,
       }}
     >
-      <div
-        id="yt-player-anchor"
-        style={{ position: "fixed", bottom: 0, left: 0, width: "1px", height: "1px", opacity: 0, pointerEvents: "none", zIndex: -1 }}
-      />
       {children}
     </PlayerContext.Provider>
   );
