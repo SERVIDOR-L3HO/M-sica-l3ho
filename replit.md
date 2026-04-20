@@ -53,6 +53,7 @@ Express 5 REST API with endpoints for:
 
 - `pnpm run typecheck` — full typecheck across all packages
 - `pnpm run build` — typecheck + build all packages
+- Vercel builds SoundWave with `pnpm --filter @workspace/soundwave run build` and serves `artifacts/soundwave/dist/public`; API requests are handled by the serverless wrapper in `api/[...path].ts`
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from OpenAPI spec (also patches lib/api-zod/src/index.ts)
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - `pnpm --filter @workspace/api-server run dev` — run API server locally

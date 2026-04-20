@@ -1,6 +1,7 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import express, { type Express } from "express";
 import cors from "cors";
-import pinoHttp, { type HttpLogger, type Options as PinoHttpOptions } from "pino-http";
+import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 
@@ -10,14 +11,14 @@ app.use(
   pinoHttp({
     logger,
     serializers: {
-      req(req: Parameters<NonNullable<PinoHttpOptions["serializers"]>["req"]>[0]) {
+      req(req: IncomingMessage & { id?: string | number }) {
         return {
           id: req.id,
           method: req.method,
           url: req.url?.split("?")[0],
         };
       },
-      res(res: Parameters<NonNullable<PinoHttpOptions["serializers"]>["res"]>[0]) {
+      res(res: ServerResponse) {
         return {
           statusCode: res.statusCode,
         };
