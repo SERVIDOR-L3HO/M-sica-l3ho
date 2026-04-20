@@ -20,7 +20,7 @@ export default function AlbumDetail() {
 
   if (isLoading) {
     return (
-      <div className="p-8 pb-24 max-w-6xl mx-auto space-y-8">
+      <div className="p-4 md:p-8 pb-28 max-w-6xl mx-auto space-y-8">
         <div className="flex flex-col md:flex-row gap-8 items-end">
           <Skeleton className="w-48 h-48 md:w-64 md:h-64 rounded-xl shrink-0" />
           <div className="space-y-4 w-full">
@@ -66,7 +66,7 @@ export default function AlbumDetail() {
   const minutes = Math.floor((totalDuration % 3600) / 60);
 
   return (
-    <div className="p-8 pb-24 max-w-6xl mx-auto space-y-8 relative">
+    <div className="p-4 md:p-8 pb-28 max-w-6xl mx-auto space-y-8 relative">
       <div className="absolute top-0 left-0 w-full h-96 bg-gradient-to-b from-primary/20 to-background -z-10 opacity-50 blur-3xl pointer-events-none" />
       
       <motion.div 

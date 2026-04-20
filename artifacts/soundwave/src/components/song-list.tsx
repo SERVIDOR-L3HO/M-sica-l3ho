@@ -71,8 +71,8 @@ export function SongList({ songs, showAlbum = true, showArtist = true, showCover
           return (
             <div 
               key={song.id} 
-              className={`group flex items-center px-4 py-2 rounded-md hover:bg-accent/10 transition-colors cursor-pointer ${isActive ? 'bg-accent/5' : ''}`}
-              onDoubleClick={() => handlePlay(song)}
+              className={`group flex items-center px-4 py-3 md:py-2 rounded-md hover:bg-accent/10 transition-colors cursor-pointer ${isActive ? 'bg-accent/5' : ''}`}
+              onClick={() => handlePlay(song)}
             >
               <div className="w-8 text-center text-sm text-muted-foreground shrink-0 relative flex items-center justify-center">
                 <span className={`group-hover:hidden ${isActive ? 'text-primary font-bold' : ''}`}>
@@ -90,7 +90,7 @@ export function SongList({ songs, showAlbum = true, showArtist = true, showCover
                   variant="ghost" 
                   size="icon" 
                   className={`absolute inset-0 m-auto w-6 h-6 rounded-full hidden group-hover:flex items-center justify-center ${isActive ? 'text-primary' : 'text-foreground'}`}
-                  onClick={(e) => { e.stopPropagation(); handlePlay(song); }}
+                  onClick={(e) => { e.stopPropagation(); }}
                 >
                   <Play className="w-4 h-4 fill-current ml-0.5" />
                 </Button>

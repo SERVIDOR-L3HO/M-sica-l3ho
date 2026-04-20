@@ -14,6 +14,8 @@ export const songsTable = pgTable("songs", {
   playCount: integer("play_count").notNull().default(0),
   trackNumber: integer("track_number").default(1),
   audioUrl: text("audio_url"),
+  coverUrl: text("cover_url"),
+  lyrics: text("lyrics"),
   liked: boolean("liked").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

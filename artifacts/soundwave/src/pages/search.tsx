@@ -28,7 +28,7 @@ export default function Search() {
   const { data: genres, isLoading: isLoadingGenres } = useGetGenres();
 
   return (
-    <div className="p-8 pb-24 max-w-7xl mx-auto space-y-8">
+    <div className="p-4 md:p-8 pb-28 max-w-7xl mx-auto space-y-8">
       <div className="sticky top-0 z-10 pt-4 pb-6 bg-background/95 backdrop-blur-md">
         <div className="relative max-w-2xl mx-auto">
           <SearchIcon className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />

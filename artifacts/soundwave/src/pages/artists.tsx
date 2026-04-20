@@ -8,7 +8,7 @@ export default function Artists() {
   const { data: artists, isLoading } = useListArtists();
 
   return (
-    <div className="p-8 pb-24 max-w-7xl mx-auto space-y-8">
+    <div className="p-4 md:p-8 pb-28 max-w-7xl mx-auto space-y-8">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border/50 pb-6">
         <div>
           <h1 className="text-4xl font-black tracking-tight text-foreground">

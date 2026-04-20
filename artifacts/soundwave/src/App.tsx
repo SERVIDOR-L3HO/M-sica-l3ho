@@ -16,6 +16,7 @@ import Artists from "@/pages/artists";
 import ArtistDetail from "@/pages/artist-detail";
 import Playlists from "@/pages/playlists";
 import PlaylistDetail from "@/pages/playlist-detail";
+import ImportPage from "@/pages/import";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -42,6 +43,8 @@ function Router() {
         
         <Route path="/playlists" component={Playlists} />
         <Route path="/playlists/:id" component={PlaylistDetail} />
+        
+        <Route path="/import" component={ImportPage} />
         
         <Route component={NotFound} />
       </Switch>

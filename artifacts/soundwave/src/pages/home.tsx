@@ -53,11 +53,11 @@ export default function Home() {
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5 }}
-      className="p-8 pb-24 space-y-12"
+      className="p-4 md:p-8 pb-28 space-y-8 md:space-y-12"
     >
       {/* Hero Section */}
       {heroAlbum && (
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary/40 to-background border border-primary/20 shadow-2xl p-8 md:p-12 flex flex-col md:flex-row items-center gap-8">
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary/40 to-background border border-primary/20 shadow-2xl p-5 md:p-12 flex flex-col md:flex-row items-center gap-5 md:gap-8">
           <div className="absolute inset-0 bg-noise opacity-10 pointer-events-none mix-blend-overlay"></div>
           
           <div className="w-48 h-48 md:w-64 md:h-64 shrink-0 shadow-2xl">

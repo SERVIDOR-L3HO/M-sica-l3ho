@@ -1,0 +1,194 @@
+import * as cheerio from "cheerio";
+
+const BASE_URL = "https://www.musica.com";
+const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+async function fetchHtml(url: string): Promise<string> {
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": USER_AGENT,
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+      "Cache-Control": "no-cache",
+    },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+  return res.text();
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface ScrapedSong {
+  title: string;
+  artistName: string;
+  coverUrl: string | null;
+  lyrics: string | null;
+  musicaId: number;
+}
+
+export interface ScrapedArtist {
+  name: string;
+  imageUrl: string | null;
+  musicaId: number;
+  genre?: string;
+}
+
+export async function searchArtist(query: string): Promise<ScrapedArtist | null> {
+  const url = `${BASE_URL}/letras.asp?t2=${encodeURIComponent(query)}`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const artistRow = $("table tr").filter((_, el) => {
+    const href = $(el).find("a").attr("href") || "";
+    return href.includes("letras.asp?letras=") && !href.includes("letra=");
+  }).first();
+
+  if (!artistRow.length) return null;
+
+  const link = artistRow.find("a[href*='letras.asp?letras=']").first();
+  const href = link.attr("href") || "";
+  const idMatch = href.match(/letras=(\d+)/);
+  if (!idMatch) return null;
+
+  const musicaId = parseInt(idMatch[1]);
+
+  let name = "";
+  artistRow.find("a[href*='letras.asp?letras=']").each((_, el) => {
+    const text = $(el).text().trim();
+    if (text && text.length > 0) {
+      name = text;
+      return false;
+    }
+  });
+
+  if (!name) {
+    name = artistRow.find("font b").first().text().trim();
+  }
+
+  const img = artistRow.find("img").first().attr("src") || null;
+
+  return { name, imageUrl: img, musicaId };
+}
+
+export async function getArtistSongs(musicaId: number, limit = 20): Promise<Array<{ title: string; musicaId: number }>> {
+  const url = `${BASE_URL}/letras.asp?letras=${musicaId}`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const songs: Array<{ title: string; musicaId: number }> = [];
+
+  $("ul.listado-letras li a").each((_, el) => {
+    const href = $(el).attr("href") || "";
+    const idMatch = href.match(/letra=(\d+)/);
+    if (!idMatch) return;
+    const title = $(el).text().trim();
+    if (!title || title.startsWith("Letra ")) {
+      const cleanTitle = title.replace(/^Letra\s+/, "");
+      if (cleanTitle) songs.push({ title: cleanTitle, musicaId: parseInt(idMatch[1]) });
+    } else {
+      songs.push({ title, musicaId: parseInt(idMatch[1]) });
+    }
+    return songs.length < limit ? undefined : false;
+  });
+
+  return songs.slice(0, limit);
+}
+
+export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null> {
+  const url = `${BASE_URL}/letras.asp?letra=${musicaId}`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const ogImage = $("meta[property='og:image']").attr("content") || null;
+  const title = $(".letra .info h1").first().text().trim();
+  const artistName = $(".letra .info a").first().text().trim();
+
+  if (!title || !artistName) return null;
+
+  const coverUrl = ogImage || (musicaId ? `https://i.musicaimg.com/letras/500/${musicaId}.jpg` : null);
+
+  const lyricsEl = $("#letra");
+  lyricsEl.find("script, .tfp, .vincontent, [class*='vincontent'], style").remove();
+  lyricsEl.find("#widgetLoaded").remove();
+  lyricsEl.find("h2").remove();
+  lyricsEl.find("div").remove();
+
+  const paragraphs: string[] = [];
+  lyricsEl.find("p").each((_, el) => {
+    const text = $(el).html()
+      ?.replace(/<br\s*\/?>/gi, "\n")
+      ?.replace(/<[^>]+>/g, "")
+      ?.trim();
+    if (text && text.length > 0 && !text.startsWith("<script")) {
+      paragraphs.push(text);
+    }
+  });
+
+  const lyrics = paragraphs.length > 0 ? paragraphs.join("\n\n") : null;
+
+  return { title, artistName, coverUrl, lyrics, musicaId };
+}
+
+export async function getArtistInfo(musicaId: number): Promise<{ name: string; imageUrl: string | null; bio: string | null }> {
+  const url = `${BASE_URL}/letras.asp?letras=${musicaId}`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const nameEl = $(".perfil h1").first().text().replace(/^Letras de\s+/i, "").trim();
+  const imageEl = $(".perfil .poster img").first();
+  let imageUrl = imageEl.attr("src") || null;
+
+  if (!imageUrl || imageUrl.includes("transp.gif")) {
+    imageUrl = imageEl.attr("data-src") || null;
+  }
+
+  const bioEl = $(".zonabio p").first().text().trim();
+  const bio = bioEl || null;
+
+  return { name: nameEl, imageUrl, bio };
+}
+
+export interface ImportArtistResult {
+  artist: { name: string; imageUrl: string | null; musicaId: number };
+  songs: ScrapedSong[];
+  errors: string[];
+}
+
+export async function importArtistData(artistName: string, maxSongs = 15): Promise<ImportArtistResult> {
+  const errors: string[] = [];
+
+  const artistResult = await searchArtist(artistName);
+  if (!artistResult) {
+    throw new Error(`Artist "${artistName}" not found on musica.com`);
+  }
+
+  const artistInfo = await getArtistInfo(artistResult.musicaId).catch(() => ({
+    name: artistResult.name,
+    imageUrl: artistResult.imageUrl,
+    bio: null,
+  }));
+
+  const songList = await getArtistSongs(artistResult.musicaId, maxSongs);
+
+  const songs: ScrapedSong[] = [];
+  for (const s of songList) {
+    await delay(300);
+    const song = await scrapeLyrics(s.musicaId).catch((err) => {
+      errors.push(`Failed to scrape song ${s.title}: ${err.message}`);
+      return null;
+    });
+    if (song) songs.push(song);
+  }
+
+  return {
+    artist: {
+      name: artistInfo.name || artistResult.name,
+      imageUrl: artistInfo.imageUrl || artistResult.imageUrl,
+      musicaId: artistResult.musicaId,
+    },
+    songs,
+    errors,
+  };
+}

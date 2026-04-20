@@ -13,7 +13,7 @@ export default function Library() {
   const { data: playlists, isLoading: isLoadingPlaylists } = useListPlaylists();
 
   return (
-    <div className="p-8 pb-24 max-w-7xl mx-auto space-y-8">
+    <div className="p-4 md:p-8 pb-28 max-w-7xl mx-auto space-y-8">
       <div className="flex items-end gap-6 mb-8">
         <div className="w-32 h-32 rounded-full bg-gradient-to-br from-primary/80 to-accent flex items-center justify-center shadow-lg shrink-0">
           <Heart className="w-12 h-12 text-white" fill="currentColor" />
