@@ -42,15 +42,30 @@ export default function Search() {
 
   const { data: genres, isLoading: isLoadingGenres } = useGetGenres();
 
+  const qLower = debouncedQuery.toLowerCase();
+
+  const hasSongTitleMatch = (searchResults?.songs ?? []).some(
+    (s: any) => s.title?.toLowerCase().includes(qLower)
+  );
+
+  const hasCloseArtistMatch = (searchResults?.artists ?? []).some(
+    (a: any) => {
+      const aName = a.name?.toLowerCase() ?? "";
+      return aName.startsWith(qLower) || qLower.length / aName.length > 0.65;
+    }
+  );
+
   const hasLocalResults =
     (searchResults?.songs?.length ?? 0) +
     (searchResults?.artists?.length ?? 0) +
     (searchResults?.albums?.length ?? 0) > 0;
 
+  const shouldAutoImport = !hasLocalResults || (!hasSongTitleMatch && !hasCloseArtistMatch);
+
   useEffect(() => {
     if (!debouncedQuery || debouncedQuery.length < 2) return;
     if (isSearching) return;
-    if (hasLocalResults) return;
+    if (!shouldAutoImport) return;
     if (autoStatus !== "idle") return;
     if (triedQueriesRef.current.has(debouncedQuery)) return;
 
@@ -71,10 +86,32 @@ export default function Search() {
       .catch(() => setAutoStatus("not_found"));
   }, [debouncedQuery, isSearching, hasLocalResults, autoStatus]);
 
-  const displayResults: SearchResultShape | null =
-    searchResults && hasLocalResults
-      ? { songs: searchResults.songs ?? [], albums: searchResults.albums ?? [], artists: searchResults.artists ?? [] }
-      : autoResults;
+  const localResultsShape: SearchResultShape | null = searchResults && hasLocalResults
+    ? { songs: searchResults.songs ?? [], albums: searchResults.albums ?? [], artists: searchResults.artists ?? [] }
+    : null;
+
+  const displayResults: SearchResultShape | null = (() => {
+    if (!localResultsShape && !autoResults) return null;
+    if (!autoResults) return localResultsShape;
+    if (!localResultsShape) return autoResults;
+    const seenSongIds = new Set(autoResults.songs.map((s: any) => s.id));
+    const seenArtistIds = new Set(autoResults.artists.map((a: any) => a.id));
+    const seenAlbumIds = new Set(autoResults.albums.map((a: any) => a.id));
+    return {
+      songs: [
+        ...autoResults.songs,
+        ...localResultsShape.songs.filter((s: any) => !seenSongIds.has(s.id)),
+      ],
+      artists: [
+        ...autoResults.artists,
+        ...localResultsShape.artists.filter((a: any) => !seenArtistIds.has(a.id)),
+      ],
+      albums: [
+        ...autoResults.albums,
+        ...localResultsShape.albums.filter((a: any) => !seenAlbumIds.has(a.id)),
+      ],
+    };
+  })();
 
   const showResults = displayResults && (
     (displayResults.songs?.length ?? 0) +

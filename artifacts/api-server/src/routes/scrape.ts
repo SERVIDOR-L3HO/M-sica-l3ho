@@ -118,73 +118,127 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
   }
 });
 
+function nameSimilarity(a: string, b: string): number {
+  const aL = a.toLowerCase().trim();
+  const bL = b.toLowerCase().trim();
+  if (aL === bL) return 1;
+  if (aL.startsWith(bL) || bL.startsWith(aL)) return 0.8;
+  const shorter = aL.length < bL.length ? aL : bL;
+  const longer = aL.length < bL.length ? bL : aL;
+  return shorter.length / longer.length;
+}
+
+async function fetchSearchRows(q: string) {
+  const searchPattern = `%${q}%`;
+  const titlePattern = `%${q}%`;
+
+  const allSongs = await db
+    .select({
+      id: songsTable.id,
+      title: songsTable.title,
+      artistId: songsTable.artistId,
+      artistName: artistsTable.name,
+      albumId: songsTable.albumId,
+      albumTitle: albumsTable.title,
+      albumCover: albumsTable.coverUrl,
+      duration: songsTable.duration,
+      genre: songsTable.genre,
+      playCount: songsTable.playCount,
+      liked: songsTable.liked,
+      trackNumber: songsTable.trackNumber,
+      audioUrl: songsTable.audioUrl,
+      createdAt: songsTable.createdAt,
+    })
+    .from(songsTable)
+    .leftJoin(artistsTable, eq(songsTable.artistId, artistsTable.id))
+    .leftJoin(albumsTable, eq(songsTable.albumId, albumsTable.id))
+    .where(or(ilike(songsTable.title, searchPattern), ilike(artistsTable.name, searchPattern)))
+    .limit(20);
+
+  const qLower = q.toLowerCase();
+  const titleMatches = allSongs.filter(s => s.title?.toLowerCase().includes(qLower));
+  const artistMatches = allSongs.filter(s => !s.title?.toLowerCase().includes(qLower));
+  const songs = [...titleMatches, ...artistMatches].slice(0, 15);
+
+  const albums = await db
+    .select({
+      id: albumsTable.id,
+      title: albumsTable.title,
+      artistId: albumsTable.artistId,
+      artistName: artistsTable.name,
+      coverUrl: albumsTable.coverUrl,
+      releaseYear: albumsTable.releaseYear,
+      genre: albumsTable.genre,
+      createdAt: albumsTable.createdAt,
+      trackCount: sql<number>`(select count(*) from songs where songs.album_id = ${albumsTable.id})::int`,
+    })
+    .from(albumsTable)
+    .leftJoin(artistsTable, eq(albumsTable.artistId, artistsTable.id))
+    .where(or(ilike(albumsTable.title, titlePattern), ilike(artistsTable.name, searchPattern)))
+    .limit(4);
+
+  const artists = await db
+    .select({
+      id: artistsTable.id,
+      name: artistsTable.name,
+      bio: artistsTable.bio,
+      imageUrl: artistsTable.imageUrl,
+      genre: artistsTable.genre,
+      monthlyListeners: artistsTable.monthlyListeners,
+      albumCount: sql<number>`(select count(*) from albums where albums.artist_id = ${artistsTable.id})::int`,
+      songCount: sql<number>`(select count(*) from songs where songs.artist_id = ${artistsTable.id})::int`,
+    })
+    .from(artistsTable)
+    .where(ilike(artistsTable.name, searchPattern))
+    .limit(6);
+
+  return { songs, albums, artists };
+}
+
 router.get("/scrape/auto-search", async (req, res): Promise<void> => {
   const q = String(req.query.q || "").trim();
   if (!q || q.length < 2) {
     res.json({ songs: [], albums: [], artists: [], imported: false });
     return;
   }
+
   try {
+    // Step 1: Check local DB for title matches first (song search)
+    const localRows = await fetchSearchRows(q);
+    const qLower = q.toLowerCase();
+    const hasTitleMatch = localRows.songs.some(s => s.title?.toLowerCase().includes(qLower));
+
+    if (hasTitleMatch) {
+      res.json({ ...serializeRows(localRows), imported: false, titleMatch: true });
+      return;
+    }
+
+    // Step 2: Check if query closely matches an already-imported artist
+    const closeArtistMatch = localRows.artists.find(a => nameSimilarity(a.name, q) > 0.65);
+    if (closeArtistMatch) {
+      res.json({ songs: serializeRows(localRows.songs), albums: serializeRows(localRows.albums), artists: serializeRows(localRows.artists), imported: false });
+      return;
+    }
+
+    // Step 3: Scrape musica.com to import artist
     const data = await importArtistData(q, 10);
     const { artistId } = await saveArtistToDb(data, "Pop", 10);
 
-    const searchPattern = `%${q}%`;
-    const songs = await db
-      .select({
-        id: songsTable.id,
-        title: songsTable.title,
-        artistId: songsTable.artistId,
-        artistName: artistsTable.name,
-        albumId: songsTable.albumId,
-        albumTitle: albumsTable.title,
-        albumCover: albumsTable.coverUrl,
-        duration: songsTable.duration,
-        genre: songsTable.genre,
-        playCount: songsTable.playCount,
-        liked: songsTable.liked,
-        trackNumber: songsTable.trackNumber,
-        audioUrl: songsTable.audioUrl,
-        createdAt: songsTable.createdAt,
-      })
-      .from(songsTable)
-      .leftJoin(artistsTable, eq(songsTable.artistId, artistsTable.id))
-      .leftJoin(albumsTable, eq(songsTable.albumId, albumsTable.id))
-      .where(or(ilike(songsTable.title, searchPattern), ilike(artistsTable.name, searchPattern)))
-      .limit(15);
+    const importedArtistName = data.artist?.name ?? "";
+    const similarity = nameSimilarity(importedArtistName, q);
+    const artistMismatch = similarity < 0.6;
 
-    const albums = await db
-      .select({
-        id: albumsTable.id,
-        title: albumsTable.title,
-        artistId: albumsTable.artistId,
-        artistName: artistsTable.name,
-        coverUrl: albumsTable.coverUrl,
-        releaseYear: albumsTable.releaseYear,
-        genre: albumsTable.genre,
-        createdAt: albumsTable.createdAt,
-        trackCount: sql<number>`(select count(*) from songs where songs.album_id = ${albumsTable.id})::int`,
-      })
-      .from(albumsTable)
-      .leftJoin(artistsTable, eq(albumsTable.artistId, artistsTable.id))
-      .where(or(ilike(albumsTable.title, searchPattern), ilike(artistsTable.name, searchPattern)))
-      .limit(4);
+    const afterRows = await fetchSearchRows(q);
 
-    const artists = await db
-      .select({
-        id: artistsTable.id,
-        name: artistsTable.name,
-        bio: artistsTable.bio,
-        imageUrl: artistsTable.imageUrl,
-        genre: artistsTable.genre,
-        monthlyListeners: artistsTable.monthlyListeners,
-        albumCount: sql<number>`(select count(*) from albums where albums.artist_id = ${artistsTable.id})::int`,
-        songCount: sql<number>`(select count(*) from songs where songs.artist_id = ${artistsTable.id})::int`,
-      })
-      .from(artistsTable)
-      .where(eq(artistsTable.id, artistId))
-      .limit(1);
-
-    res.json({ songs: serializeRows(songs), albums: serializeRows(albums), artists: serializeRows(artists), imported: true });
+    res.json({
+      songs: serializeRows(afterRows.songs),
+      albums: serializeRows(afterRows.albums),
+      artists: serializeRows(afterRows.artists),
+      imported: true,
+      artistMismatch,
+      importedArtistName,
+      originalQuery: q,
+    });
   } catch (err: any) {
     res.status(404).json({ songs: [], albums: [], artists: [], imported: false, error: err.message });
   }
