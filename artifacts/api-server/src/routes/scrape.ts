@@ -83,11 +83,13 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
         .limit(1);
 
       if (existingSong.length > 0) {
-        if (song.lyrics) {
-          await db.update(songsTable)
-            .set({ lyrics: song.lyrics, coverUrl: song.coverUrl || undefined })
-            .where(eq(songsTable.id, existingSong[0].id));
-        }
+        await db.update(songsTable)
+          .set({
+            ...(song.lyrics && { lyrics: song.lyrics }),
+            ...(song.coverUrl && { coverUrl: song.coverUrl }),
+            ...(song.youtubeId && { audioUrl: `yt:${song.youtubeId}` }),
+          })
+          .where(eq(songsTable.id, existingSong[0].id));
         skippedSongs.push(song.title);
         continue;
       }
@@ -102,6 +104,7 @@ router.post("/scrape/import", async (req, res): Promise<void> => {
         trackNumber: i + 1,
         coverUrl: song.coverUrl || undefined,
         lyrics: song.lyrics || undefined,
+        audioUrl: song.youtubeId ? `yt:${song.youtubeId}` : undefined,
       });
       importedSongs.push(song.title);
     }

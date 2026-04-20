@@ -26,6 +26,7 @@ export interface ScrapedSong {
   coverUrl: string | null;
   lyrics: string | null;
   musicaId: number;
+  youtubeId: string | null;
 }
 
 export interface ScrapedArtist {
@@ -96,6 +97,16 @@ export async function getArtistSongs(musicaId: number, limit = 20): Promise<Arra
   return songs.slice(0, limit);
 }
 
+export async function scrapeYouTubeId(videoblogsUrl: string): Promise<string | null> {
+  try {
+    const html = await fetchHtml(videoblogsUrl);
+    const match = html.match(/videoId:\s*'([^']{6,15})'/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null> {
   const url = `${BASE_URL}/letras.asp?letra=${musicaId}`;
   const html = await fetchHtml(url);
@@ -107,10 +118,10 @@ export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null
 
   if (!title || !artistName) return null;
 
-  const coverUrl = ogImage || (musicaId ? `https://i.musicaimg.com/letras/500/${musicaId}.jpg` : null);
+  const coverUrl = ogImage || `https://i.musicaimg.com/letras/500/${musicaId}.jpg`;
 
   const lyricsEl = $("#letra");
-  lyricsEl.find("script, .tfp, .vincontent, [class*='vincontent'], style").remove();
+  lyricsEl.find("script, .tfp, .vincontent, style").remove();
   lyricsEl.find("#widgetLoaded").remove();
   lyricsEl.find("h2").remove();
   lyricsEl.find("div").remove();
@@ -128,7 +139,14 @@ export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null
 
   const lyrics = paragraphs.length > 0 ? paragraphs.join("\n\n") : null;
 
-  return { title, artistName, coverUrl, lyrics, musicaId };
+  const videoblogsLink = $("a[href*='videoblogs.com']").first().attr("href") || null;
+  let youtubeId: string | null = null;
+  if (videoblogsLink) {
+    await delay(200);
+    youtubeId = await scrapeYouTubeId(videoblogsLink);
+  }
+
+  return { title, artistName, coverUrl, lyrics, musicaId, youtubeId };
 }
 
 export async function getArtistInfo(musicaId: number): Promise<{ name: string; imageUrl: string | null; bio: string | null }> {
