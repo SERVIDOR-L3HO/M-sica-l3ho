@@ -112,14 +112,22 @@ export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null
   const html = await fetchHtml(url);
   const $ = cheerio.load(html);
 
+  // --- JSON-LD structured data (more reliable than HTML parsing) ---
+  let ldJson: any = {};
+  try {
+    const ldScript = $('script[type="application/ld+json"]').first().html() || "";
+    if (ldScript) ldJson = JSON.parse(ldScript);
+  } catch {}
+
+  const title = ldJson.name || $(".letra .info h1").first().text().trim();
+  const artistName = ldJson.byArtist?.name || $(".letra .info a").first().text().trim();
+  // High-res artist image from JSON-LD, fallback to og:image or default cover
   const ogImage = $("meta[property='og:image']").attr("content") || null;
-  const title = $(".letra .info h1").first().text().trim();
-  const artistName = $(".letra .info a").first().text().trim();
+  const coverUrl = ldJson.image?.url || ogImage || `https://i.musicaimg.com/letras/500/${musicaId}.jpg`;
 
   if (!title || !artistName) return null;
 
-  const coverUrl = ogImage || `https://i.musicaimg.com/letras/500/${musicaId}.jpg`;
-
+  // --- Lyrics ---
   const lyricsEl = $("#letra");
   lyricsEl.find("script, .tfp, .vincontent, style").remove();
   lyricsEl.find("#widgetLoaded").remove();
@@ -139,6 +147,7 @@ export async function scrapeLyrics(musicaId: number): Promise<ScrapedSong | null
 
   const lyrics = paragraphs.length > 0 ? paragraphs.join("\n\n") : null;
 
+  // --- YouTube ID from videoblogs.com ---
   const videoblogsLink = $("a[href*='videoblogs.com']").first().attr("href") || null;
   let youtubeId: string | null = null;
   if (videoblogsLink) {
@@ -154,6 +163,13 @@ export async function getArtistInfo(musicaId: number): Promise<{ name: string; i
   const html = await fetchHtml(url);
   const $ = cheerio.load(html);
 
+  // Try JSON-LD first for artist image
+  let ldJson: any = {};
+  try {
+    const ldScript = $('script[type="application/ld+json"]').first().html() || "";
+    if (ldScript) ldJson = JSON.parse(ldScript);
+  } catch {}
+
   const nameEl = $(".perfil h1").first().text().replace(/^Letras de\s+/i, "").trim();
   const imageEl = $(".perfil .poster img").first();
   let imageUrl = imageEl.attr("src") || null;
@@ -162,10 +178,85 @@ export async function getArtistInfo(musicaId: number): Promise<{ name: string; i
     imageUrl = imageEl.attr("data-src") || null;
   }
 
+  // JSON-LD may have a higher-res image
+  if (ldJson.image?.url && !ldJson.image.url.includes("transp.gif")) {
+    imageUrl = ldJson.image.url;
+  }
+
   const bioEl = $(".zonabio p").first().text().trim();
   const bio = bioEl || null;
 
   return { name: nameEl, imageUrl, bio };
+}
+
+// Get top artist IDs from musica.com rankings
+export async function getTopArtistIds(limit = 20): Promise<number[]> {
+  const url = `${BASE_URL}/letras.asp?topmusica=musica`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const ids: number[] = [];
+  const seen = new Set<number>();
+
+  $("a[href*='letras.asp?letras=']").each((_, el) => {
+    const href = $(el).attr("href") || "";
+    const match = href.match(/letras=(\d+)/);
+    if (match) {
+      const id = parseInt(match[1]);
+      if (!seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids.length < limit ? undefined : false;
+  });
+
+  return ids;
+}
+
+// Get song IDs from a genre playlist (novedades)
+export async function getSongIdsFromPlaylist(
+  genre: string,
+  limit = 20
+): Promise<Array<{ musicaId: number; title?: string; artist?: string; coverUrl?: string }>> {
+  const slugMap: Record<string, string> = {
+    reggaeton: "reggaeton",
+    pop: "pop",
+    rock: "rock",
+    latina: "musica-latina",
+    "hip-hop": "hip-hop",
+    trap: "trap",
+    indie: "musica-indie",
+    electronica: "musica-electronica",
+  };
+  const slug = slugMap[genre.toLowerCase()] || genre.toLowerCase();
+  const url = `${BASE_URL}/letras.asp?playlist=novedades-${slug}`;
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+
+  const songs: Array<{ musicaId: number; title?: string; artist?: string; coverUrl?: string }> = [];
+  const seen = new Set<number>();
+
+  $("ul.listado-letras li a[href*='letra=']").each((_, el) => {
+    const href = $(el).attr("href") || "";
+    const match = href.match(/letra=(\d+)/);
+    if (!match) return;
+    const id = parseInt(match[1]);
+    if (seen.has(id)) return;
+    seen.add(id);
+
+    const titleEl = $(el).find(".info-letra p").first();
+    const artistEl = $(el).find(".info-letra .interprete");
+    const imgEl = $(el).find("img");
+    const title = titleEl.text().trim() || undefined;
+    const artist = artistEl.text().trim() || undefined;
+    const img = imgEl.attr("src") || imgEl.attr("data-src") || undefined;
+
+    songs.push({ musicaId: id, title, artist, coverUrl: img });
+    return songs.length < limit ? undefined : false;
+  });
+
+  return songs;
 }
 
 export interface ImportArtistResult {
@@ -209,4 +300,25 @@ export async function importArtistData(artistName: string, maxSongs = 15): Promi
     songs,
     errors,
   };
+}
+
+// Import songs directly from a genre playlist (no artist search needed)
+export async function importFromPlaylist(
+  genre: string,
+  maxSongs = 15
+): Promise<{ songs: ScrapedSong[]; errors: string[] }> {
+  const errors: string[] = [];
+  const songIds = await getSongIdsFromPlaylist(genre, maxSongs);
+  const songs: ScrapedSong[] = [];
+
+  for (const s of songIds) {
+    await delay(300);
+    const song = await scrapeLyrics(s.musicaId).catch((err) => {
+      errors.push(`Failed to scrape ${s.musicaId}: ${err.message}`);
+      return null;
+    });
+    if (song) songs.push(song);
+  }
+
+  return { songs, errors };
 }

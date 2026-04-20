@@ -1,7 +1,10 @@
 import { Router, type IRouter } from "express";
-import { eq, ilike, or, sql } from "drizzle-orm";
+import { eq, ilike, or, sql, isNotNull } from "drizzle-orm";
 import { db, songsTable, artistsTable, albumsTable } from "@workspace/db";
-import { importArtistData, searchArtist, scrapeLyrics, ImportArtistResult } from "../lib/scraper";
+import {
+  importArtistData, searchArtist, scrapeLyrics, ImportArtistResult,
+  getTopArtistIds, getArtistInfo, importFromPlaylist,
+} from "../lib/scraper";
 import { serializeRows } from "../lib/serialize";
 
 async function saveArtistToDb(data: ImportArtistResult, genre: string, maxSongs: number) {
@@ -185,6 +188,111 @@ router.get("/scrape/auto-search", async (req, res): Promise<void> => {
   } catch (err: any) {
     res.status(404).json({ songs: [], albums: [], artists: [], imported: false, error: err.message });
   }
+});
+
+router.get("/scrape/seed", async (req, res): Promise<void> => {
+  const count = await db.select({ c: sql<number>`count(*)::int` }).from(songsTable).where(isNotNull(songsTable.audioUrl));
+  const realSongCount = count[0]?.c ?? 0;
+
+  if (realSongCount >= 50) {
+    res.json({ message: `Ya hay ${realSongCount} canciones reales. No se necesita seed.`, count: realSongCount });
+    return;
+  }
+
+  res.json({ message: "Iniciando carga de artistas populares en segundo plano...", currentSongs: realSongCount });
+
+  setImmediate(async () => {
+    try {
+      const artistIds = await getTopArtistIds(15);
+      const genres = ["Pop", "Reggaeton", "Pop Latino", "Pop", "Rock", "Pop", "Latina", "Pop", "Latina", "Pop", "Reggaeton", "Latin Pop", "Pop", "Rock", "Pop"];
+      for (let i = 0; i < artistIds.length; i++) {
+        const musicaId = artistIds[i];
+        const genre = genres[i] || "Pop";
+        try {
+          const alreadyExists = await db.select({ c: sql<number>`count(*)::int` }).from(artistsTable).where(eq(artistsTable.name, String(musicaId)));
+          const artistInfo = await getArtistInfo(musicaId);
+          if (!artistInfo.name) continue;
+          const existing = await db.select().from(artistsTable).where(eq(artistsTable.name, artistInfo.name)).limit(1);
+          if (existing.length > 0) continue;
+
+          const data = await importArtistData(artistInfo.name, 6);
+          await saveArtistToDb(data, genre, 6);
+          console.log(`[seed] Imported: ${artistInfo.name}`);
+          await new Promise(r => setTimeout(r, 500));
+        } catch (e: any) {
+          console.error(`[seed] Failed artist ${musicaId}: ${e.message}`);
+        }
+      }
+      console.log("[seed] Done seeding top artists.");
+    } catch (e: any) {
+      console.error("[seed] Error:", e.message);
+    }
+  });
+});
+
+router.get("/scrape/by-genre/:genre", async (req, res): Promise<void> => {
+  const genre = req.params.genre;
+  const maxSongs = Math.min(parseInt(String(req.query.max || "12")), 20);
+
+  res.json({ message: `Importando novedades de ${genre} en segundo plano...`, genre });
+
+  setImmediate(async () => {
+    try {
+      const { songs, errors } = await importFromPlaylist(genre, maxSongs);
+      for (const song of songs) {
+        const existing = await db.select().from(songsTable).where(eq(songsTable.title, song.title)).limit(1);
+        if (existing.length > 0) {
+          if (song.youtubeId) {
+            await db.update(songsTable).set({ audioUrl: `yt:${song.youtubeId}` }).where(eq(songsTable.id, existing[0].id));
+          }
+          continue;
+        }
+
+        let artistId: number;
+        const existingArtist = await db.select().from(artistsTable).where(eq(artistsTable.name, song.artistName)).limit(1);
+        if (existingArtist.length > 0) {
+          artistId = existingArtist[0].id;
+        } else {
+          const [newArtist] = await db.insert(artistsTable).values({
+            name: song.artistName,
+            genre,
+            monthlyListeners: Math.floor(Math.random() * 2000000) + 50000,
+          }).returning();
+          artistId = newArtist.id;
+        }
+
+        let albumId: number | null = null;
+        const existingAlbum = await db.select().from(albumsTable).where(eq(albumsTable.artistId, artistId)).limit(1);
+        if (existingAlbum.length > 0) {
+          albumId = existingAlbum[0].id;
+        } else {
+          const [newAlbum] = await db.insert(albumsTable).values({
+            title: `${song.artistName} - Singles`,
+            artistId,
+            coverUrl: song.coverUrl || undefined,
+            releaseYear: new Date().getFullYear(),
+            genre,
+          }).returning();
+          albumId = newAlbum.id;
+        }
+
+        await db.insert(songsTable).values({
+          title: song.title,
+          artistId,
+          albumId: albumId || undefined,
+          duration: Math.floor(Math.random() * 120) + 180,
+          genre,
+          playCount: Math.floor(Math.random() * 500000) + 5000,
+          coverUrl: song.coverUrl || undefined,
+          lyrics: song.lyrics || undefined,
+          audioUrl: song.youtubeId ? `yt:${song.youtubeId}` : undefined,
+        });
+      }
+      console.log(`[by-genre] Imported ${songs.length} songs from ${genre} playlist.`);
+    } catch (e: any) {
+      console.error(`[by-genre] Error: ${e.message}`);
+    }
+  });
 });
 
 router.get("/scrape/lyrics/:songId", async (req, res): Promise<void> => {
